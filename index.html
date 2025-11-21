@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>轻量拍照 App — 修复与诊断</title>
+  <style>
+    :root{--bg:#0f1115;--card:#071226;--accent:#4fd1c5;--text:#e6eef6}
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;font-family:system-ui,Segoe UI,Helvetica,Arial}
+    body{background:linear-gradient(180deg,#071023 0%, #071a2a 100%);color:var(--text);display:flex;align-items:center;justify-content:center;padding:20px}
+    .app{width:100%;max-width:980px;background:rgba(255,255,255,0.03);border-radius:14px;padding:18px;box-shadow:0 6px 30px rgba(2,6,23,0.6)}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+    h1{font-size:18px;margin:0}
+    .stage{display:grid;grid-template-columns:1fr 360px;gap:12px}
+    .panel{background:var(--card);padding:12px;border-radius:10px}
+    video{width:100%;height:100%;object-fit:cover;border-radius:8px;background:#000}
+    .controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .btn{background:transparent;border:1px solid rgba(255,255,255,0.08);color:var(--text);padding:8px 10px;border-radius:8px;cursor:pointer}
+    .btn.primary{background:var(--accent);color:#03201d;border:none}
+    select,input[type=range]{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--text);padding:6px;border-radius:8px}
+    .preview{display:flex;flex-direction:column;gap:8px}
+    .thumb{width:100%;height:230px;object-fit:contain;border-radius:8px;background:#081218}
+    .meta{font-size:13px;color:#bcd}
+    .small{font-size:13px;color:#9fb}
+    footer{margin-top:12px;text-align:right;color:#94a}
+    .diag{font-size:13px;color:#9fb;margin-top:8px}
+    .overlay{position:fixed;inset:0;background:rgba(2,6,23,0.75);display:none;align-items:center;justify-content:center;padding:20px;z-index:999}
+    .overlay.show{display:flex}
+    .card{background:#071226;border-radius:12px;padding:16px;max-width:720px;width:100%;box-shadow:0 8px 40px rgba(0,0,0,0.6)}
+    .muted{color:#9fb}
+    .tests{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    pre{white-space:pre-wrap;background:rgba(255,255,255,0.02);padding:8px;border-radius:8px}
+    @media (max-width:900px){.stage{grid-template-columns:1fr;}.preview{order:2}}
+  </style>
+</head>
+<body>
+  <div class="app" role="main">
+    <header>
+      <h1>轻量拍照 App — 修复版（含诊断）</h1>
+      <div class="small">先按“开始摄像头”以显式请求权限。若出现 <code>NotAllowedError</code> 请参考提示。</div>
+    </header>
+
+    <div class="stage">
+      <div class="panel">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <select id="cameraSelect" aria-label="摄像头列表"><option>未初始化</option></select>
+          <select id="resolutionSelect">
+            <option value="320x240">320×240</option>
+            <option value="640x480" selected>640×480</option>
+            <option value="1280x720">1280×720</option>
+            <option value="1920x1080">1920×1080</option>
+          </select>
+          <select id="timerSelect">
+            <option value="0">无</option>
+            <option value="3">3s</option>
+            <option value="5">5s</option>
+          </select>
+        </div>
+
+        <div style="position:relative">
+          <video id="video" autoplay playsinline muted></video>
+          <div id="countdown" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:68px;font-weight:700;color:rgba(255,255,255,0.85);pointer-events:none"></div>
+        </div>
+
+        <div class="controls">
+          <button id="startBtn" class="btn primary">开始摄像头</button>
+          <button id="stopBtn" class="btn">停止摄像头</button>
+          <button id="flipBtn" class="btn">切换镜头</button>
+          <button id="captureBtn" class="btn primary">拍照</button>
+          <label style="display:inline-flex;align-items:center;gap:8px"><input id="mirror" type="checkbox">镜像（仅预览）</label>
+          <input id="qualityRange" type="range" min="30" max="100" value="90" style="width:140px">
+          <div class="small">画质: <span id="qualityVal">90</span>%</div>
+        </div>
+
+        <canvas id="canvas" style="display:none"></canvas>
+
+        <div class="diag" id="diagArea">
+          <strong>诊断:</strong>
+          <div id="diagResults">尚未运行诊断。</div>
+          <div class="tests">
+            <button id="runDiag" class="btn">运行诊断</button>
+            <button id="showHelp" class="btn">显示调试帮助</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="panel preview">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div class="small">照片预览</div>
+          <div class="small meta" id="meta">—</div>
+        </div>
+        <img id="thumb" class="thumb" alt="预览空">
+
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <a id="downloadBtn" class="btn" download>下载 JPG</a>
+          <button id="uploadBtn" class="btn">另存到本地（文件）</button>
+          <button id="clearBtn" class="btn">清除</button>
+        </div>
+
+        <div style="margin-top:8px">
+          <label class="small">滤镜</label>
+          <select id="filterSelect">
+            <option value="none">无</option>
+            <option value="grayscale">灰度</option>
+            <option value="sepia">怀旧（棕褐）</option>
+            <option value="invert">反色</option>
+          </select>
+        </div>
+
+      </aside>
+    </div>
+
+    <footer>提示：请在 HTTPS 或本地 (localhost) 下运行；浏览器地址栏中允许摄像头访问。</footer>
+  </div>
+
+  <!-- 错误/帮助弹窗 -->
+  <div id="overlay" class="overlay" role="dialog" aria-modal="true">
+    <div class="card">
+      <h3 id="overlayTitle">权限或环境问题</h3>
+      <div id="overlayMsg" class="muted">详情...</div>
+      <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
+        <button id="overlayClose" class="btn primary">我已处理，重试</button>
+        <button id="overlayCopy" class="btn">复制调试信息</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const thumb = document.getElementById('thumb');
+  const cameraSelect = document.getElementById('cameraSelect');
+  const resolutionSelect = document.getElementById('resolutionSelect');
+  const timerSelect = document.getElementById('timerSelect');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const captureBtn = document.getElementById('captureBtn');
+  const flipBtn = document.getElementById('flipBtn');
+  const countdown = document.getElementById('countdown');
+  const downloadBtn = document.getElementById('downloadBtn');
+  const qualityRange = document.getElementById('qualityRange');
+  const qualityVal = document.getElementById('qualityVal');
+  const meta = document.getElementById('meta');
+  const mirror = document.getElementById('mirror');
+  const filterSelect = document.getElementById('filterSelect');
+  const clearBtn = document.getElementById('clearBtn');
+  const uploadBtn = document.getElementById('uploadBtn');
+  const runDiag = document.getElementById('runDiag');
+  const diagResults = document.getElementById('diagResults');
+  const showHelp = document.getElementById('showHelp');
+  const overlay = document.getElementById('overlay');
+  const overlayMsg = document.getElementById('overlayMsg');
+  const overlayClose = document.getElementById('overlayClose');
+  const overlayCopy = document.getElementById('overlayCopy');
+
+  let currentStream = null;
+  let currentDeviceId = null;
+  let isFront = false;
+
+  function log(...args){ console.log(...args); }
+  function setDiag(text){ diagResults.innerText = text; }
+
+  function isSecure(){ return window.isSecureContext || location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1'; }
+
+  async function enumerateDevicesSafe(){
+    try{
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d=>d.kind==='videoinput');
+      cameraSelect.innerHTML = '';
+      cams.forEach((c,i)=>{
+        const opt = document.createElement('option');
+        opt.value = c.deviceId || '';
+        opt.text = c.label || `摄像头 ${i+1}`;
+        cameraSelect.appendChild(opt);
+      });
+      if(cams.length===0) cameraSelect.innerHTML = '<option>未检测到摄像头</option>';
+      return cams;
+    }catch(e){
+      cameraSelect.innerHTML = '<option>无法列出设备</option>';
+      throw e;
+    }
+  }
+
+  function stopStream(){
+    if(currentStream){
+      currentStream.getTracks().forEach(t=>t.stop());
+      currentStream = null;
+      video.srcObject = null;
+    }
+  }
+
+  async function startCamera(deviceId=null){
+    stopStream();
+    const [w,h] = resolutionSelect.value.split('x').map(Number);
+    const constraints = {
+      audio: false,
+      video: {
+        width: { ideal: w },
+        height: { ideal: h }
+      }
+    };
+    if(deviceId) constraints.video.deviceId = { exact: deviceId };
+    else constraints.video.facingMode = isFront ? 'user' : 'environment';
+
+    try{
+      // Request camera
+      currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+      video.srcObject = currentStream;
+      // After permission granted some browsers reveal labels — re-enumerate
+      await enumerateDevicesSafe();
+      const track = currentStream.getVideoTracks()[0];
+      const settings = track.getSettings();
+      currentDeviceId = settings.deviceId || null;
+      // select matching option
+      if(currentDeviceId){
+        for(const opt of cameraSelect.options){ if(opt.value===currentDeviceId) opt.selected=true; }
+      }
+      setDiag('摄像头已启动。');
+    }catch(err){
+      // handle errors more gracefully and provide guidance for NotAllowedError
+      console.error('getUserMedia error', err);
+      if(err && err.name === 'NotAllowedError'){
+        showOverlay('摄像头访问被拒绝', `浏览器拒绝了访问摄像头的请求（${err.message}）。常见原因：\n\n`+
+          `• 页面不是 HTTPS（或不是 localhost）。请在 HTTPS 或本地打开此页面。\n`+
+          `• 用户在浏览器提示中选择了“拒绝”。请检查浏览器地址栏的摄像头权限并允许访问。\n`+
+          `• 浏览器或操作系统级别限制（例如公司/学校策略）。`);
+        setDiag('错误：摄像头权限被拒绝（NotAllowedError）。');
+      }else if(err && err.name === 'NotFoundError'){
+        showOverlay('未检测到摄像头', '未找到可用的视频输入设备（摄像头）。请确认设备已连接或驱动已安装。');
+        setDiag('错误：未检测到摄像头（NotFoundError）。');
+      }else if(err && err.name === 'NotReadableError'){
+        showOverlay('摄像头被占用', '摄像头可能被其它应用占用。请关闭其他使用摄像头的应用后重试。');
+        setDiag('错误：摄像头不可读（NotReadableError）。');
+      }else{
+        showOverlay('无法打开摄像头', `错误：${err && err.message ? err.message : String(err)}`);
+        setDiag('错误：' + (err && err.message ? err.message : String(err)));
+      }
+    }
+  }
+
+  cameraSelect.addEventListener('change', ()=>{
+    const id = cameraSelect.value || null;
+    startCamera(id).catch(e=>console.error(e));
+  });
+
+  startBtn.addEventListener('click', async ()=>{
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      showOverlay('不支持的环境', '当前浏览器不支持摄像头访问（navigator.mediaDevices.getUserMedia）。请使用新版 Chrome/Edge/Safari。');
+      return;
+    }
+    if(!isSecure()){
+      showOverlay('不安全的上下文', '页面不是安全上下文（非 HTTPS 且非 localhost）。多数浏览器只在 HTTPS 或本地允许摄像头访问。');
+      setDiag('当前上下文不安全，建议使用 HTTPS 或 localhost。');
+      return;
+    }
+    try{
+      await enumerateDevicesSafe();
+      await startCamera(null);
+    }catch(e){ console.error(e); }
+  });
+
+  stopBtn.addEventListener('click', ()=>{ stopStream(); setDiag('已停止摄像头。'); });
+
+  flipBtn.addEventListener('click', ()=>{ isFront = !isFront; startCamera(null).catch(e=>console.error(e)); });
+
+  qualityRange.addEventListener('input', ()=> qualityVal.textContent = qualityRange.value);
+
+  mirror.addEventListener('change', ()=>{ video.style.transform = mirror.checked ? 'scaleX(-1)' : 'none'; });
+
+  async function capture(){
+    const t = Number(timerSelect.value)||0;
+    if(t>0){
+      for(let i=t;i>0;i--){ countdown.textContent = i; await new Promise(r=>setTimeout(r,1000)); }
+      countdown.textContent = '';
+    }
+
+    if(!currentStream){ alert('请先启动摄像头'); return; }
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    canvas.width = vw; canvas.height = vh;
+    const ctx = canvas.getContext('2d');
+    if(mirror.checked){ ctx.save(); ctx.translate(vw,0); ctx.scale(-1,1); ctx.drawImage(video,0,0,vw,vh); ctx.restore(); }
+    else ctx.drawImage(video,0,0,vw,vh);
+
+    const filter = filterSelect.value;
+    if(filter !== 'none'){
+      try{
+        const img = ctx.getImageData(0,0,canvas.width,canvas.height);
+        const d = img.data;
+        for(let i=0;i<d.length;i+=4){
+          const r=d[i], g=d[i+1], b=d[i+2];
+          if(filter==='grayscale'){ const v = 0.3*r + 0.59*g + 0.11*b; d[i]=d[i+1]=d[i+2]=v; }
+          else if(filter==='sepia'){ d[i] = Math.min(0.393*r + 0.769*g + 0.189*b,255); d[i+1] = Math.min(0.349*r + 0.686*g + 0.168*b,255); d[i+2] = Math.min(0.272*r + 0.534*g + 0.131*b,255); }
+          else if(filter==='invert'){ d[i]=255-r; d[i+1]=255-g; d[i+2]=255-b; }
+        }
+        ctx.putImageData(img,0,0);
+      }catch(e){ console.warn('Filter failed', e); }
+    }
+
+    const quality = Math.max(0.3, Number(qualityRange.value)/100);
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    thumb.src = dataUrl;
+    downloadBtn.href = dataUrl;
+    downloadBtn.download = `photo_${Date.now()}.jpg`;
+    downloadBtn.classList.add('primary');
+    meta.textContent = `${canvas.width}×${canvas.height} · ${Math.round(quality*100)}%`;
+  }
+
+  captureBtn.addEventListener('click', ()=>capture().catch(e=>console.error(e)));
+
+  clearBtn.addEventListener('click', ()=>{ thumb.src=''; downloadBtn.href=''; downloadBtn.removeAttribute('download'); meta.textContent='—'; });
+
+  uploadBtn.addEventListener('click', ()=>{
+    if(!thumb.src) { alert('没有照片可保存'); return; }
+    fetch(thumb.src).then(r=>r.blob()).then(blob=>{
+      const a=document.createElement('a'); const url=URL.createObjectURL(blob);
+      a.href=url; a.download = `photo_${Date.now()}.jpg`;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),2000);
+    }).catch(e=>alert('保存失败：'+e.message));
+  });
+
+  runDiag.addEventListener('click', async ()=>{
+    let out = [];
+    out.push('Secure context: ' + (isSecure() ? 'yes' : 'no'));
+    out.push('navigator.mediaDevices: ' + (!!navigator.mediaDevices));
+    out.push('getUserMedia: ' + (!!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)));
+    try{
+      if(navigator.permissions && navigator.permissions.query){
+        try{
+          const p = await navigator.permissions.query({name:'camera'}).catch(()=>null);
+          out.push('permissions.camera: ' + (p && p.state ? p.state : 'n/a'));
+        }catch(e){ out.push('permissions.camera: n/a'); }
+      }else out.push('permissions API: n/a');
+    }catch(e){ out.push('permissions check failed'); }
+    try{
+      const devs = await (navigator.mediaDevices ? navigator.mediaDevices.enumerateDevices() : Promise.resolve([]));
+      out.push('video input devices: ' + devs.filter(d=>d.kind==='videoinput').length);
+    }catch(e){ out.push('enumerateDevices failed: ' + e.message); }
+    setDiag(out.join('\n'));
+  });
+
+  showHelp.addEventListener('click', ()=>{
+    showOverlay('调试帮助', `遇到 NotAllowedError（请求被用户代理或平台拒绝）时，请按下列步骤检查：\n\n`+
+      `1) 确认页面在 HTTPS（或 localhost）。当前 URL: ${location.href}\n\n`+
+      `2) 检查浏览器地址栏的摄像头权限（通常是小锁图标 -> 网站设置 -> 摄像头 -> 允许）。\n\n`+
+      `3) 若之前点击过“拒绝”，需要在浏览器设置中将权限改为“允许”。\n\n`+
+      `4) 若公司/学校设备可能存在策略限制。`);
+  });
+
+  function showOverlay(title, msg){
+    document.getElementById('overlayTitle').innerText = title;
+    overlayMsg.innerText = msg;
+    overlay.classList.add('show');
+  }
+  overlayClose.addEventListener('click', ()=>{ overlay.classList.remove('show'); overlayMsg.innerText=''; });
+  overlayCopy.addEventListener('click', ()=>{ navigator.clipboard && navigator.clipboard.writeText(diagResults.innerText || overlayMsg.innerText).then(()=>alert('已复制调试信息')); });
+
+  // initial quick check
+  setDiag('就绪 — 请按“开始摄像头”以请求权限。运行诊断以获得更多信息。');
+
+  // make downloadBtn an <a> so ensure href is empty initially
+  downloadBtn.href = '';
+})();
+</script>
+</body>
+</html>
